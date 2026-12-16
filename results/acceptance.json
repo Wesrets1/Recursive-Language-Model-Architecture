@@ -1,0 +1,77 @@
+{
+  "fine_checkpoint": "checkpoints\\twin",
+  "coarse_checkpoint": "checkpoints\\twin",
+  "draft_lengths": [
+    1,
+    2,
+    4,
+    8
+  ],
+  "results": {
+    "1": {
+      "draft_coarse_tokens": 1,
+      "num_prompts": 50,
+      "mean_accepted_fine_tokens_per_cycle": 1.1,
+      "std_accepted_fine_tokens_per_cycle": 0.3,
+      "mean_draft_fine_tokens": 1.0,
+      "total_cycles": 50,
+      "total_accepted_fine_tokens": 55,
+      "acceptance_by_fine_position": [
+        0.1
+      ]
+    },
+    "2": {
+      "draft_coarse_tokens": 2,
+      "num_prompts": 50,
+      "mean_accepted_fine_tokens_per_cycle": 1.12,
+      "std_accepted_fine_tokens_per_cycle": 0.382,
+      "mean_draft_fine_tokens": 2.0,
+      "total_cycles": 50,
+      "total_accepted_fine_tokens": 56,
+      "acceptance_by_fine_position": [
+        0.1,
+        0.02
+      ]
+    },
+    "4": {
+      "draft_coarse_tokens": 4,
+      "num_prompts": 50,
+      "mean_accepted_fine_tokens_per_cycle": 1.16,
+      "std_accepted_fine_tokens_per_cycle": 0.612,
+      "mean_draft_fine_tokens": 4.12,
+      "total_cycles": 50,
+      "total_accepted_fine_tokens": 58,
+      "acceptance_by_fine_position": [
+        0.1,
+        0.02,
+        0.02,
+        0.02,
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    "8": {
+      "draft_coarse_tokens": 8,
+      "num_prompts": 50,
+      "mean_accepted_fine_tokens_per_cycle": 1.18,
+      "std_accepted_fine_tokens_per_cycle": 0.74,
+      "mean_draft_fine_tokens": 8.12,
+      "total_cycles": 50,
+      "total_accepted_fine_tokens": 59,
+      "acceptance_by_fine_position": [
+        0.1,
+        0.02,
+        0.02,
+        0.02,
+        0.02,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ]
+    }
+  }
+}

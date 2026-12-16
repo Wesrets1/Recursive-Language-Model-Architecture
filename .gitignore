@@ -1,0 +1,20 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.venv/
+
+# Data and trained artifacts (regenerable)
+data/*.txt
+data/*.bin
+tokenizers/fine/
+tokenizers/coarse/
+tokenizers/coarse_expansions.json
+tokenizers/tokenizers_meta.json
+checkpoints/
+export/onnx/
+
+# Results logs: keep summaries, ignore intermediate streaming logs
+results/train_*.jsonl
+results/*.log

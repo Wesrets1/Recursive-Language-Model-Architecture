@@ -125,11 +125,48 @@ class MultiOpt:
             o.load_state_dict(s)
 
 
+def _ensure_muon_compatible(device) -> None:
+    """torch.optim.Muon orthogonalises in bfloat16. T4 (sm_75) has no native bf16 matmul,
+    so run Newton-Schulz in float32 on CUDA devices without bf16 support."""
+    if device.type != "cuda" or torch.cuda.is_bf16_supported():
+        return
+    try:
+        import torch.optim._muon as _muon
+    except Exception:
+        return
+    if getattr(_muon, "_rlm_fp32_ns", False):
+        return
+
+    def _ns_fp32(grad, ns_coefficients, ns_steps, eps):
+        a, b, c = ns_coefficients
+        ortho = grad.to(dtype=torch.float32, copy=True)
+        transposed = ortho.size(0) > ortho.size(1)
+        if transposed:
+            ortho = ortho.T
+        ortho.div_(ortho.norm().clamp(min=eps))
+        for _ in range(ns_steps):
+            gram = ortho @ ortho.T
+            gram_update = torch.addmm(gram, gram, gram, beta=b, alpha=c)
+            ortho = torch.addmm(ortho, gram_update, ortho, beta=a)
+        if transposed:
+            ortho = ortho.T
+        return ortho
+
+    _muon._zeropower_via_newtonschulz = _ns_fp32
+    _muon._rlm_fp32_ns = True
+    print("Muon: bf16 not supported on this GPU, Newton-Schulz runs in float32", flush=True)
+
+
 def build_optimizer(model, a):
     """Muon on the transformer matrices (lr_muon), fused AdamW on the rest (lr)."""
-    fused = next(model.parameters()).device.type in ("xpu", "cuda")
+    device = next(model.parameters()).device
+    fused = device.type in ("xpu", "cuda")
+    if a.optimizer == "muon" and not hasattr(torch.optim, "Muon"):
+        print("WARNING: torch.optim.Muon is not available in this PyTorch build; using AdamW", flush=True)
+        a.optimizer = "adamw"
     if a.optimizer == "adamw":
         return torch.optim.AdamW(model.parameters(), lr=a.lr, betas=(0.9, 0.95), weight_decay=a.weight_decay, fused=fused)
+    _ensure_muon_compatible(device)
     def _as_list(x):
         return list(x) if isinstance(x, (list, tuple, torch.nn.ModuleList)) else ([x] if x is not None else [])
     layers = _as_list(getattr(model, "blocks", None)) + _as_list(getattr(model, "core_layers", None)) \

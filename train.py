@@ -63,14 +63,19 @@ PRESETS = {
 }
 
 
-def _pick_amp_device(candidates):
-    """First device type that torch.amp.autocast actually supports (torch_xla 2.7+ renamed xla -> tpu)."""
+def _probe_autocast(candidates, dtype, device):
+    """First device type whose autocast context actually works on this runtime.
+
+    torch_xla 2.7+ renamed the backend from 'xla' to 'tpu' (PrivateUse1), so the accepted
+    name differs between Colab images. Probe with a tiny op instead of guessing."""
     for c in candidates:
         try:
-            if torch.amp.autocast_mode.is_autocast_available(c):
-                return c
+            with torch.autocast(c, dtype=dtype):
+                x = torch.ones(2, device=device)
+                _ = x @ x
+            return c
         except Exception:
-            pass
+            continue
     return None
 
 
@@ -172,7 +177,7 @@ def main() -> None:
     is_tpu = device.type in ("xla", "tpu")
     use_bf16 = device.type == "xpu" or is_tpu or (device.type == "cuda" and torch.cuda.is_bf16_supported())
     amp_dtype = torch.bfloat16 if use_bf16 else torch.float16
-    amp_device = _pick_amp_device(["xla", "tpu"]) if is_tpu else device.type
+    amp_device = _probe_autocast(["xla", "tpu"], amp_dtype, device) if is_tpu else device.type
     use_scaler = device.type == "cuda" and not use_bf16
     scaler = torch.amp.GradScaler("cuda", enabled=use_scaler)
     print(f"device {device}  amp {amp_dtype}  autocast {amp_device or 'off'}  grad_scaler {use_scaler}", flush=True)

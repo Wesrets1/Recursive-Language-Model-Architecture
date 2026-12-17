@@ -155,13 +155,12 @@ def main() -> None:
 
     device = get_device(a.device)
     # BF16 where supported (XPU, Ampere+ CUDA); FP16 + GradScaler on older CUDA (T4).
-    use_bf16 = device.type in ("xpu", "xla") or (device.type == "cuda" and torch.cuda.is_bf16_supported())
+    is_tpu = device.type in ("xla", "tpu")
+    use_bf16 = device.type == "xpu" or is_tpu or (device.type == "cuda" and torch.cuda.is_bf16_supported())
     amp_dtype = torch.bfloat16 if use_bf16 else torch.float16
+    amp_device = "xla" if is_tpu else device.type
     use_scaler = device.type == "cuda" and not use_bf16
     scaler = torch.amp.GradScaler("cuda", enabled=use_scaler)
-    if device.type == "xla":
-        import torch_xla.core.xla_model as xm
-        xm.mark_step()
     print(f"device {device}  amp {amp_dtype}  grad_scaler {use_scaler}", flush=True)
     set_seed(a.seed)
     tok = TokenizerWrapper(a.tokenizer)
@@ -257,7 +256,7 @@ def main() -> None:
         ds = TokenWindowDataset(val_stream, block_size, n_batches * a.batch_size, seed=999)
         vals, per_pass = [], []
         for b in DataLoader(ds, batch_size=a.batch_size, drop_last=True):
-            with torch.autocast(device.type, dtype=amp_dtype):
+            with torch.autocast(amp_device, dtype=amp_dtype):
                 out = model(input_ids=b["input_ids"].to(device), labels=b["labels"].to(device), logit_lens=logit_lens)
             vals.append(out.loss.item())
             if logit_lens:
@@ -271,7 +270,7 @@ def main() -> None:
 
     if device.type == "xpu":
         sync = torch.xpu.synchronize
-    elif device.type == "xla":
+    elif is_tpu:
         import torch_xla.core.xla_model as xm
         sync = xm.mark_step
     else:
@@ -310,7 +309,7 @@ def main() -> None:
             opt.zero_grad(set_to_none=True)
             micro_losses.clear(); micro_loops.clear()
             step_hist = torch.zeros(hist_len, dtype=torch.long, device=device)
-        with torch.autocast(device.type, dtype=amp_dtype):
+        with torch.autocast(amp_device, dtype=amp_dtype):
             out = model(input_ids=b["input_ids"].to(device), labels=b["labels"].to(device), num_loops=loops)
             loss = out.loss
         scaler.scale(loss / a.accum).backward()
@@ -325,7 +324,7 @@ def main() -> None:
         if use_scaler:
             scaler.step(opt)
             scaler.update()
-        elif device.type == "xla":
+        elif is_tpu:
             import torch_xla.core.xla_model as xm
             xm.optimizer_step(opt)
         else:

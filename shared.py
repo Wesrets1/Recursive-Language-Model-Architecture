@@ -22,6 +22,15 @@ def _xla_available() -> bool:
         return False
 
 
+def _xla_device():
+    """Return the torch_xla device (type 'xla' on older torch_xla, 'tpu' on 2.7+)."""
+    try:
+        import torch_xla.core.xla_model as xm
+        return xm.xla_device()
+    except Exception:
+        return None
+
+
 def get_device(name: str = "auto") -> torch.device:
     """Pick a device. `auto` prefers xpu, then cuda, then xla (TPU), then cpu."""
     name = (name or "auto").lower()
@@ -31,14 +40,19 @@ def get_device(name: str = "auto") -> torch.device:
         if torch.cuda.is_available():
             return torch.device("cuda")
         if _xla_available():
-            return torch.device("xla")
+            dev = _xla_device()
+            if dev is not None:
+                return dev
         return torch.device("cpu")
     if name == "xpu" and not (hasattr(torch, "xpu") and torch.xpu.is_available()):
         raise RuntimeError("XPU requested but not available")
     if name == "cuda" and not torch.cuda.is_available():
         raise RuntimeError("CUDA requested but not available")
-    if name == "xla" and not _xla_available():
-        raise RuntimeError("XLA requested but torch_xla is not installed")
+    if name in ("xla", "tpu"):
+        dev = _xla_device() if _xla_available() else None
+        if dev is None:
+            raise RuntimeError("XLA/TPU requested but torch_xla is not available")
+        return dev
     return torch.device(name)
 
 

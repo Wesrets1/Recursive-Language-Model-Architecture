@@ -14,19 +14,31 @@ import numpy as np
 import torch
 
 
+def _xla_available() -> bool:
+    try:
+        import torch_xla  # noqa: F401
+        return True
+    except Exception:
+        return False
+
+
 def get_device(name: str = "auto") -> torch.device:
-    """Pick a device. `auto` prefers xpu, then cuda, then cpu."""
+    """Pick a device. `auto` prefers xpu, then cuda, then xla (TPU), then cpu."""
     name = (name or "auto").lower()
     if name == "auto":
         if hasattr(torch, "xpu") and torch.xpu.is_available():
             return torch.device("xpu")
         if torch.cuda.is_available():
             return torch.device("cuda")
+        if _xla_available():
+            return torch.device("xla")
         return torch.device("cpu")
     if name == "xpu" and not (hasattr(torch, "xpu") and torch.xpu.is_available()):
         raise RuntimeError("XPU requested but not available")
     if name == "cuda" and not torch.cuda.is_available():
         raise RuntimeError("CUDA requested but not available")
+    if name == "xla" and not _xla_available():
+        raise RuntimeError("XLA requested but torch_xla is not installed")
     return torch.device(name)
 
 
@@ -38,6 +50,9 @@ def set_seed(seed: int) -> None:
         torch.xpu.manual_seed_all(seed)
     if torch.cuda.is_available():
         torch.cuda.manual_seed_all(seed)
+    if _xla_available():
+        import torch_xla.core.xla_model as xm
+        xm.set_rng_state(seed)
 
 
 def load_hf_tokenizer(path: str) -> "Tokenizer":

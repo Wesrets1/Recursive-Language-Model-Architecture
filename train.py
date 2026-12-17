@@ -127,6 +127,7 @@ def build_optimizer(model, a):
 def main() -> None:
     p = argparse.ArgumentParser()
     p.add_argument("--preset", default="rlm-1", choices=PRESETS)
+    p.add_argument("--device", default="auto", choices=["auto", "xpu", "cuda", "xla", "cpu"])
     p.add_argument("--corpus", default="mix", choices=CORPORA)
     p.add_argument("--tokenizer", default="tokenizers/rlm32k/tokenizer.json")
     p.add_argument("--steps", type=int, default=20000)
@@ -152,12 +153,15 @@ def main() -> None:
     p.add_argument("--run-name", default="rlm-1")
     a = p.parse_args()
 
-    device = get_device("auto")
+    device = get_device(a.device)
     # BF16 where supported (XPU, Ampere+ CUDA); FP16 + GradScaler on older CUDA (T4).
-    use_bf16 = device.type == "xpu" or (device.type == "cuda" and torch.cuda.is_bf16_supported())
+    use_bf16 = device.type in ("xpu", "xla") or (device.type == "cuda" and torch.cuda.is_bf16_supported())
     amp_dtype = torch.bfloat16 if use_bf16 else torch.float16
     use_scaler = device.type == "cuda" and not use_bf16
     scaler = torch.amp.GradScaler("cuda", enabled=use_scaler)
+    if device.type == "xla":
+        import torch_xla.core.xla_model as xm
+        xm.mark_step()
     print(f"device {device}  amp {amp_dtype}  grad_scaler {use_scaler}", flush=True)
     set_seed(a.seed)
     tok = TokenizerWrapper(a.tokenizer)
@@ -265,7 +269,13 @@ def main() -> None:
             res["pass_losses"] = [round(sum(x[i] for x in per_pass) / len(per_pass), 4) for i in range(len(per_pass[0]))]
         return res
 
-    sync = torch.xpu.synchronize if device.type == "xpu" else (lambda: None)
+    if device.type == "xpu":
+        sync = torch.xpu.synchronize
+    elif device.type == "xla":
+        import torch_xla.core.xla_model as xm
+        sync = xm.mark_step
+    else:
+        sync = lambda: None
     model.train()
     tokens_per_step = a.batch_size * a.accum * block_size
     t_start = time.time()
@@ -315,6 +325,9 @@ def main() -> None:
         if use_scaler:
             scaler.step(opt)
             scaler.update()
+        elif device.type == "xla":
+            import torch_xla.core.xla_model as xm
+            xm.optimizer_step(opt)
         else:
             opt.step()
         losses.append(sum(micro_losses) / len(micro_losses))

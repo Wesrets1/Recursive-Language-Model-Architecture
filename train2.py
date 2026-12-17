@@ -56,6 +56,33 @@ PRESETS = {
         d_model=1024, n_head=16, n_kv_head=4, core_layers=10, mlp_width=2560,
         embed_dim=256, lite_dim=512, lite_mlp=512, conv_kernel=8, block_size=1024,
     ),
+    # feature variants of the 20M model (one change at a time)
+    "rlm2-20m-mla": dict(
+        d_model=512, n_head=8, n_kv_head=4, core_layers=6, mlp_width=1280,
+        embed_dim=256, lite_dim=512, lite_mlp=512, conv_kernel=8, block_size=1024,
+        attention_type="mla", kv_rank=128, q_rank=0, rope_dim=32,
+    ),
+    "rlm2-20m-linear": dict(
+        d_model=512, n_head=8, n_kv_head=4, core_layers=6, mlp_width=1280,
+        embed_dim=256, lite_dim=512, lite_mlp=512, conv_kernel=8, block_size=1024,
+        attention_type="linear", linear_chunk=64,
+    ),
+    "rlm2-20m-window": dict(
+        d_model=512, n_head=8, n_kv_head=4, core_layers=6, mlp_width=1280,
+        embed_dim=256, lite_dim=512, lite_mlp=512, conv_kernel=8, block_size=1024,
+        window=128,
+    ),
+    "rlm2-20m-mtp": dict(
+        d_model=512, n_head=8, n_kv_head=4, core_layers=6, mlp_width=1280,
+        embed_dim=256, lite_dim=512, lite_mlp=512, conv_kernel=8, block_size=1024,
+        mtp_heads=2, mtp_weight=0.3,
+    ),
+    "rlm2-20m-all": dict(
+        d_model=512, n_head=8, n_kv_head=4, core_layers=6, mlp_width=1280,
+        embed_dim=256, lite_dim=512, lite_mlp=512, conv_kernel=8, block_size=1024,
+        attention_type="mla", kv_rank=128, q_rank=0, rope_dim=32, window=128,
+        mtp_heads=2, mtp_weight=0.3,
+    ),
 }
 
 
@@ -237,6 +264,10 @@ def main() -> None:
     p.add_argument("--ema-decay", type=float, default=0.999)
     p.add_argument("--compile", action="store_true", help="torch.compile the model (needs MSVC on Windows)")
     p.add_argument("--seq-stages", default=None, help="sequence-length curriculum, e.g. '256:0.25,512:0.25,1024:0.5'")
+    p.add_argument("--attention", default=None, choices=["gqa", "mla", "linear"], help="override attention type")
+    p.add_argument("--window", type=int, default=None, help="override sliding window size (0 = off)")
+    p.add_argument("--mtp-heads", type=int, default=None, help="override number of MTP heads")
+    p.add_argument("--mtp-weight", type=float, default=None, help="override MTP loss weight")
     p.add_argument("--out-dir", default=None)
     p.add_argument("--results-dir", default="results")
     p.add_argument("--save-every", type=int, default=100)
@@ -276,6 +307,14 @@ def main() -> None:
     print(f"train tokens {len(train_stream):,}  val tokens {len(val_stream):,}", flush=True)
 
     arch = dict(PRESETS[a.preset])
+    if a.attention is not None:
+        arch["attention_type"] = a.attention
+    if a.window is not None:
+        arch["window"] = a.window or None
+    if a.mtp_heads is not None:
+        arch["mtp_heads"] = a.mtp_heads
+    if a.mtp_weight is not None:
+        arch["mtp_weight"] = a.mtp_weight
     block_size = arch.pop("block_size")
     model = build_rlm2(tok.vocab_size, block_size=block_size, **arch).to(device)
     print(f"params {count_parameters(model):,}", flush=True)
@@ -379,16 +418,17 @@ def main() -> None:
         state = torch.get_rng_state()
         torch.manual_seed(0)
         ds = TokenWindowDataset(val_stream, block_size, n_batches * a.batch_size, seed=999)
-        vals = []
+        vals, mains = [], []
         ctx = ema.apply(model) if use_ema else contextlib.nullcontext()
         with ctx:
             for b in DataLoader(ds, batch_size=a.batch_size, drop_last=True):
                 with autocast():
                     out = model(input_ids=b["input_ids"].to(device), labels=b["labels"].to(device))
                 vals.append(out.loss.item())
+                mains.append(out.main_loss.item() if out.main_loss is not None else out.loss.item())
         torch.set_rng_state(state)
         model.train()
-        return {"val_loss": sum(vals) / len(vals)}
+        return {"val_loss": sum(vals) / len(vals), "val_main_loss": sum(mains) / len(mains)}
 
     if device.type == "xpu":
         sync = torch.xpu.synchronize
@@ -448,10 +488,12 @@ def main() -> None:
             res = evaluate(use_ema=True)
             raw = evaluate(use_ema=False)
             row = dict(step=step + 1, train_loss=sum(losses[-50:]) / len(losses[-50:]),
-                       val_loss=res["val_loss"], val_loss_raw=raw["val_loss"])
+                       val_loss=res["val_loss"], val_loss_raw=raw["val_loss"],
+                       val_main_loss=res["val_main_loss"], val_main_loss_raw=raw["val_main_loss"])
             with open(log_path, "a") as f:
                 f.write(json.dumps(row) + "\n")
-            bar.write(f"step {step + 1}: val loss {res['val_loss']:.3f} (raw {raw['val_loss']:.3f})")
+            bar.write(f"step {step + 1}: val loss {res['val_loss']:.3f} (raw {raw['val_loss']:.3f}) "
+                      f"main {res['val_main_loss']:.3f}")
     bar.close()
     sync()
     save(a.steps)
@@ -466,6 +508,7 @@ def main() -> None:
         train_loss_last50=round(sum(losses[-50:]) / len(losses[-50:]), 3),
         val_loss=round(evaluate(use_ema=True)["val_loss"], 3),
         val_loss_raw=round(evaluate(use_ema=False)["val_loss"], 3),
+        val_main_loss=round(evaluate(use_ema=True)["val_main_loss"], 3),
         args=vars(a),
     )
     print(json.dumps({k: v for k, v in summary.items() if k != "args"}), flush=True)

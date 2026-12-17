@@ -1,21 +1,3 @@
-from .config import (
-    BOS_TOKEN_ID,
-    COARSE_VOCAB_SIZE,
-    EOS_TOKEN_ID,
-    FINE_VOCAB_SIZE,
-    PAD_TOKEN_ID,
-    build_model,
-    count_parameters,
-    make_config,
-)
+﻿from .rlm import RLMModel, build_rlm, count_parameters, parameter_breakdown
 
-__all__ = [
-    "BOS_TOKEN_ID",
-    "COARSE_VOCAB_SIZE",
-    "EOS_TOKEN_ID",
-    "FINE_VOCAB_SIZE",
-    "PAD_TOKEN_ID",
-    "build_model",
-    "count_parameters",
-    "make_config",
-]
+__all__ = ["RLMModel", "build_rlm", "count_parameters", "parameter_breakdown"]

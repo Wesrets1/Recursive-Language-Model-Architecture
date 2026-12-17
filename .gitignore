@@ -7,14 +7,10 @@ __pycache__/
 
 # Data and trained artifacts (regenerable)
 data/*.txt
-data/*.bin
-tokenizers/fine/
-tokenizers/coarse/
-tokenizers/coarse_expansions.json
-tokenizers/tokenizers_meta.json
+data/*.jsonl
+data/*.npy
 checkpoints/
-export/onnx/
+results/
 
-# Results logs: keep summaries, ignore intermediate streaming logs
-results/train_*.jsonl
-results/*.log
+# OS
+Thumbs.db

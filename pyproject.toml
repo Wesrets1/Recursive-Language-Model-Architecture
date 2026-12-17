@@ -1,7 +1,7 @@
 [project]
-name = "coarse-to-fine-lm"
+name = "rlm"
 version = "0.1.0"
-description = "Coarse-to-fine looped language model experiments"
+description = "RLM-1: a recursive (looped-core) language model"
 requires-python = ">=3.10"
 dependencies = [
     "torch>=2.2",
@@ -9,6 +9,7 @@ dependencies = [
     "tokenizers>=0.20",
     "datasets>=3.0",
     "numpy",
+    "tqdm",
     "pytest",
 ]
 

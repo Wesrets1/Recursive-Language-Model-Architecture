@@ -209,6 +209,7 @@ def main() -> None:
     p.add_argument("--compile", action="store_true", help="torch.compile the core layers (needs MSVC on Windows)")
     p.add_argument("--min-loops", type=int, default=1, help="minimum passes sampled per step")
     p.add_argument("--a-init", type=float, default=None, help="override the initial recurrence decay A (default from preset)")
+    p.add_argument("--bptt-loops", type=int, default=None, help="override how many final loops receive gradients (default from preset)")
     p.add_argument("--out-dir", default=None, help="default: checkpoints/<run-name>")
     p.add_argument("--results-dir", default="results")
     p.add_argument("--save-every", type=int, default=50)
@@ -250,6 +251,8 @@ def main() -> None:
     arch = dict(PRESETS[a.preset])
     if a.a_init is not None:
         arch["a_init"] = a.a_init
+    if a.bptt_loops is not None:
+        arch["bptt_loops"] = a.bptt_loops
     block_size = arch.pop("block_size")
     model = build_rlm(tok.vocab_size, block_size=block_size, **arch).to(device)
     print(f"params {count_parameters(model):,}", flush=True)

@@ -203,8 +203,10 @@ class RLMModel(nn.Module):
                  embed_dim: int = 256, lite_dim: int = 512, lite_mlp: int = 512, conv_kernel: int = 8,
                  bigram_buckets: int = 65536, two_level: bool = True, block_size: int = 1024,
                  bptt_loops: int = 1, loss_offset: int = 2, recurrence: str = "stable",
-                 momentum_beta: float = 0.5):
+                 momentum_beta: float = 0.5, a_init: float = 0.5):
         super().__init__()
+        if not 0.0 < a_init < 1.0:
+            raise ValueError("a_init must be in (0, 1)")
         self.vocab_size = vocab_size
         self.d_model = d_model
         self.num_loops = num_loops
@@ -214,6 +216,7 @@ class RLMModel(nn.Module):
         self.block_size = block_size
         self.recurrence = recurrence
         self.momentum_beta = momentum_beta
+        self.a_init = a_init
 
         # embedding: V -> embed_dim -> lite_dim
         self.embed_tokens = nn.Embedding(vocab_size, embed_dim)
@@ -243,8 +246,8 @@ class RLMModel(nn.Module):
         )
         self.core_layers = nn.ModuleList([DecoderLayer(core_cfg) for _ in range(core_layers)])
 
-        # recurrence
-        self.A_logit = nn.Parameter(torch.zeros(d_model))
+        # recurrence: A = exp(-softplus(A_logit)); initialise A to a_init
+        self.A_logit = nn.Parameter(torch.full((d_model,), math.log(1.0 / a_init - 1.0)))
         self.B = nn.Parameter(torch.ones(d_model))
         self.loop_gains = nn.Parameter(torch.ones(num_loops, d_model))
         self.core_norm = RMSNorm(d_model)
@@ -274,7 +277,7 @@ class RLMModel(nn.Module):
             core_layers=core_layers, num_loops=num_loops, mlp_width=mlp_width, embed_dim=embed_dim,
             lite_dim=lite_dim, lite_mlp=lite_mlp, conv_kernel=conv_kernel, bigram_buckets=bigram_buckets,
             two_level=two_level, block_size=block_size, bptt_loops=bptt_loops, loss_offset=loss_offset,
-            recurrence=recurrence, momentum_beta=momentum_beta,
+            recurrence=recurrence, momentum_beta=momentum_beta, a_init=a_init,
         )
         self.config.save_pretrained = lambda path: json.dump(vars(self.config), open(f"{path}/config.json", "w"), indent=1, default=str)
 

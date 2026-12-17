@@ -60,6 +60,17 @@ PRESETS = {
         embed_dim=256, lite_dim=512, lite_mlp=512, conv_kernel=8, bigram_buckets=65536,
         two_level=False, block_size=1024, bptt_loops=1, recurrence="nesterov",
     ),
+    # small, fast ablation models: same structure, narrower core, shorter context
+    "rlm-1-small": dict(
+        d_model=512, n_head=8, n_kv_head=2, core_layers=2, num_loops=8, mlp_width=1280,
+        embed_dim=128, lite_dim=256, lite_mlp=256, conv_kernel=8, bigram_buckets=16384,
+        two_level=False, block_size=512, bptt_loops=1, recurrence="stable", a_init=0.5,
+    ),
+    "rlm-1-small-deep": dict(
+        d_model=512, n_head=8, n_kv_head=2, core_layers=2, num_loops=8, mlp_width=1280,
+        embed_dim=128, lite_dim=256, lite_mlp=256, conv_kernel=8, bigram_buckets=16384,
+        two_level=False, block_size=512, bptt_loops=1, recurrence="stable", a_init=0.9,
+    ),
 }
 
 
@@ -197,6 +208,7 @@ def main() -> None:
     p.add_argument("--optimizer", default="muon", choices=["adamw", "muon"])
     p.add_argument("--compile", action="store_true", help="torch.compile the core layers (needs MSVC on Windows)")
     p.add_argument("--min-loops", type=int, default=1, help="minimum passes sampled per step")
+    p.add_argument("--a-init", type=float, default=None, help="override the initial recurrence decay A (default from preset)")
     p.add_argument("--out-dir", default=None, help="default: checkpoints/<run-name>")
     p.add_argument("--results-dir", default="results")
     p.add_argument("--save-every", type=int, default=50)
@@ -236,6 +248,8 @@ def main() -> None:
     print(f"train tokens {len(train_stream):,}  val tokens {len(val_stream):,}", flush=True)
 
     arch = dict(PRESETS[a.preset])
+    if a.a_init is not None:
+        arch["a_init"] = a.a_init
     block_size = arch.pop("block_size")
     model = build_rlm(tok.vocab_size, block_size=block_size, **arch).to(device)
     print(f"params {count_parameters(model):,}", flush=True)

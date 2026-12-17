@@ -1,10 +1,9 @@
-"""Colab training cell: pull checkpoint, train, push back.
+"""Colab training cell: pull checkpoint + data, train, push back.
 
 Run in a Colab cell after cloning the repo:
     !python colab_train.py --repo Wesrets/rlm-1-checkpoints --steps 2000
 """
-import argparse, os, subprocess, sys
-from pathlib import Path
+import argparse, subprocess, sys
 
 ap = argparse.ArgumentParser()
 ap.add_argument("--repo", default="Wesrets/rlm-1-checkpoints")
@@ -18,10 +17,11 @@ ap.add_argument("--save-every", type=int, default=100)
 ap.add_argument("--eval-every", type=int, default=250)
 a = ap.parse_args()
 
-# 1. pull the latest checkpoint from Hugging Face
+# 1. pull the tokenized data caches and the latest checkpoint from Hugging Face
+subprocess.run([sys.executable, "sync.py", "pull-data", "--repo", a.repo, "--data-dir", "data"], check=False)
 subprocess.run([sys.executable, "sync.py", "pull", "--repo", a.repo, "--dir", a.dir], check=False)
 
-# 2. train (resumes from the pulled checkpoint automatically)
+# 2. train (resumes from the pulled checkpoint automatically; FP16 + GradScaler on T4)
 cmd = [sys.executable, "train.py", "--preset", a.preset, "--corpus", "mix", "--steps", str(a.steps),
        "--batch-size", "1", "--accum", str(a.accum), "--lr", str(a.lr), "--lr-muon", str(a.lr_muon),
        "--warmup-steps", "200", "--decay-frac", "0.15", "--optimizer", "muon",

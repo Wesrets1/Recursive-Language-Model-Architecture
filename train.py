@@ -1,4 +1,7 @@
-"""Train RLM-1 on the cleaned mixed corpus (BF16, no GradScaler).
+"""Train RLM-1 on the cleaned mixed corpus.
+
+Precision: BF16 autocast on XPU/CUDA (no GradScaler needed); FP16 autocast with a
+GradScaler on CUDA devices that do not support BF16 (e.g. Colab T4).
 
     python train.py --preset rlm-1 --steps 20000
     python train.py --preset rlm-1 --steps 20000 --resume auto   # continue after a crash
@@ -150,6 +153,12 @@ def main() -> None:
     a = p.parse_args()
 
     device = get_device("auto")
+    # BF16 where supported (XPU, Ampere+ CUDA); FP16 + GradScaler on older CUDA (T4).
+    use_bf16 = device.type == "xpu" or (device.type == "cuda" and torch.cuda.is_bf16_supported())
+    amp_dtype = torch.bfloat16 if use_bf16 else torch.float16
+    use_scaler = device.type == "cuda" and not use_bf16
+    scaler = torch.amp.GradScaler("cuda", enabled=use_scaler)
+    print(f"device {device}  amp {amp_dtype}  grad_scaler {use_scaler}", flush=True)
     set_seed(a.seed)
     tok = TokenizerWrapper(a.tokenizer)
     tag = Path(a.tokenizer).parent.name
@@ -244,7 +253,7 @@ def main() -> None:
         ds = TokenWindowDataset(val_stream, block_size, n_batches * a.batch_size, seed=999)
         vals, per_pass = [], []
         for b in DataLoader(ds, batch_size=a.batch_size, drop_last=True):
-            with torch.autocast(device.type, dtype=torch.bfloat16):
+            with torch.autocast(device.type, dtype=amp_dtype):
                 out = model(input_ids=b["input_ids"].to(device), labels=b["labels"].to(device), logit_lens=logit_lens)
             vals.append(out.loss.item())
             if logit_lens:
@@ -291,17 +300,23 @@ def main() -> None:
             opt.zero_grad(set_to_none=True)
             micro_losses.clear(); micro_loops.clear()
             step_hist = torch.zeros(hist_len, dtype=torch.long, device=device)
-        with torch.autocast(device.type, dtype=torch.bfloat16):
+        with torch.autocast(device.type, dtype=amp_dtype):
             out = model(input_ids=b["input_ids"].to(device), labels=b["labels"].to(device), num_loops=loops)
             loss = out.loss
-        (loss / a.accum).backward()
+        scaler.scale(loss / a.accum).backward()
         micro_losses.append(out.loss.item())
         micro_loops.append(loops)
         step_hist[loops] += b["input_ids"].numel()
         if micro < a.accum - 1:
             continue
+        if use_scaler:
+            scaler.unscale_(opt)
         torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
-        opt.step()
+        if use_scaler:
+            scaler.step(opt)
+            scaler.update()
+        else:
+            opt.step()
         losses.append(sum(micro_losses) / len(micro_losses))
         loop_hist.append(sum(micro_loops) / len(micro_loops))
         counts = step_hist.cpu().numpy()

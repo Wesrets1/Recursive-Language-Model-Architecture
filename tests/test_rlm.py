@@ -109,6 +109,6 @@ def test_parameter_breakdown_sums_to_total():
 
 
 def test_rlm1_configuration_size():
-    model = build_rlm(32768)
+    model = build_rlm(32768, two_level=False)
     total = count_parameters(model)
-    assert 30_000_000 < total < 32_000_000, total
+    assert 43_000_000 < total < 45_000_000, total

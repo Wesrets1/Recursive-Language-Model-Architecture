@@ -325,6 +325,7 @@ def main() -> None:
             scaler.update()
         elif is_tpu:
             xla_optimizer_step(opt)
+            xla_sync()  # flush the XLA graph every step so memory does not grow
         else:
             opt.step()
         losses.append(sum(micro_losses) / len(micro_losses))

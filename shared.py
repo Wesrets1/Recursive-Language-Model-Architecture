@@ -15,29 +15,21 @@ import torch
 
 
 def _xla_available() -> bool:
-    try:
-        import torch_xla  # noqa: F401
-        return True
-    except Exception:
-        return False
+    return _xla_device() is not None
 
 
 def _xla_device():
-    """Return the torch_xla device.
+    """Return the torch_xla device, or None.
 
     torch_xla 2.7+ registers a PrivateUse1 backend named 'tpu' (torch.device('tpu'));
     older versions expose torch_xla.core.xla_model.xla_device() (type 'xla')."""
     try:
-        import torch_xla  # noqa: F401
-    except Exception:
-        return None
-    try:
-        import torch_xla.core.xla_model as xm
-        return xm.xla_device()
+        return torch.device("tpu")
     except Exception:
         pass
     try:
-        return torch.device("tpu")
+        import torch_xla.core.xla_model as xm
+        return xm.xla_device()
     except Exception:
         return None
 
@@ -85,7 +77,7 @@ def get_device(name: str = "auto") -> torch.device:
     if name == "cuda" and not torch.cuda.is_available():
         raise RuntimeError("CUDA requested but not available")
     if name in ("xla", "tpu"):
-        dev = _xla_device() if _xla_available() else None
+        dev = _xla_device()
         if dev is None:
             raise RuntimeError("XLA/TPU requested but torch_xla is not available")
         return dev

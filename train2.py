@@ -38,6 +38,10 @@ CORPORA = {
     "fineweb": ("data/fineweb_edu_train.jsonl", "data/fineweb_edu_val.jsonl"),
     "wikitext": ("data/wikitext_train_clean.txt", "data/wikitext_val_clean.txt"),
     "math": ("data/math_train.jsonl", "data/math_val.jsonl"),
+    # reasoning-token corpus: math rewritten as Problem / <think> ... </think> / Answer
+    "reason": ("data/math_reason_train.jsonl", "data/math_reason_val.jsonl"),
+    "mix-reason": (["data/fineweb_edu_train.jsonl", "data/wikitext_train_clean.txt", "data/math_reason_train.jsonl"],
+                   ["data/fineweb_edu_val.jsonl", "data/wikitext_val_clean.txt", "data/math_reason_val.jsonl"]),
 }
 
 PRESETS = {
@@ -55,6 +59,16 @@ PRESETS = {
     "rlm2-90m": dict(
         d_model=1024, n_head=16, n_kv_head=4, core_layers=10, mlp_width=2560,
         embed_dim=256, lite_dim=512, lite_mlp=512, conv_kernel=8, block_size=1024,
+    ),
+    # ~100M: the reasoning-token model (d=1024, 12 layers, mlp 2304)
+    "rlm2-100m": dict(
+        d_model=1024, n_head=16, n_kv_head=4, core_layers=12, mlp_width=2304,
+        embed_dim=256, lite_dim=512, lite_mlp=512, conv_kernel=8, block_size=1024,
+    ),
+    "rlm2-100m-mtp": dict(
+        d_model=1024, n_head=16, n_kv_head=4, core_layers=12, mlp_width=2304,
+        embed_dim=256, lite_dim=512, lite_mlp=512, conv_kernel=8, block_size=1024,
+        mtp_heads=2, mtp_weight=0.3,
     ),
     # feature variants of the 20M model (one change at a time)
     "rlm2-20m-mla": dict(
@@ -251,7 +265,7 @@ def main() -> None:
     p.add_argument("--preset", default="rlm2-20m", choices=PRESETS)
     p.add_argument("--device", default="auto", choices=["auto", "xpu", "cuda", "xla", "cpu"])
     p.add_argument("--corpus", default="mix", choices=CORPORA)
-    p.add_argument("--tokenizer", default="tokenizers/rlm32k/tokenizer.json")
+    p.add_argument("--tokenizer", default=None, help="default: rlm32k-reason for reason corpora, else rlm32k")
     p.add_argument("--steps", type=int, default=2000)
     p.add_argument("--batch-size", type=int, default=1)
     p.add_argument("--accum", type=int, default=8)
@@ -293,6 +307,9 @@ def main() -> None:
         return torch.autocast(amp_device, dtype=amp_dtype) if amp_device else contextlib.nullcontext()
 
     set_seed(a.seed)
+    if a.tokenizer is None:
+        a.tokenizer = ("tokenizers/rlm32k-reason/tokenizer.json" if "reason" in a.corpus
+                       else "tokenizers/rlm32k/tokenizer.json")
     tok = TokenizerWrapper(a.tokenizer)
     tag = Path(a.tokenizer).parent.name
     train_path, val_path = CORPORA[a.corpus]

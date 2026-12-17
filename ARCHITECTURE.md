@@ -1,6 +1,6 @@
 # RLM-1 — Recursive Language Model 1
 
-RLM-1 is a **pair-bound, compute-lean looped language model**: 31.0M parameters,
+RLM-1 is a **pair-bound, compute-lean looped language model**: 44.2M parameters,
 built to maximise tokens per unit of compute. Two tokens are bound into one
 pair state with Vector Symbolic Architecture (VSA) binding, so the looped core
 runs on half the sequence; a lite prelude and coda handle full-resolution local
@@ -12,15 +12,15 @@ tokens [B, T]
   -> Prelude-lite: causal depthwise conv (k=8) + narrow ReLU^2 MLP (width 512)
   -> VSA pair binding: s_i = (x_2i * b1 + x_2i+1 * b2) / sqrt(2), up 512 -> 1024
      + pair-bigram hash table (hash of the two tokens -> 256 -> 1024)
-  -> Looped core: 2 distinct layers, 1-3 loops
+  -> Looped core: 2 distinct layers, 1-16 loops (random per step)
        GQA 16 Q-heads / 4 KV-heads, head_dim 64, fused SDPA
        ReLU^2 MLP, width 2560 (2.5d)
        recurrence h = A*h + B*e + f(h), A = exp(-softplus(a)), per-channel
        per-loop RMSNorm gains
-  -> Unbinding: down 1024 -> 512, multiply by keys u1/u2, interleave, + prelude skip
+  -> Unbinding: norm, down 1024 -> 2x512 (slot a / slot b), slot b adds the
+     embedding of token 2i+2, interleave, + prelude skip
   -> Coda-lite: causal conv + narrow MLP (width 512) + RMSNorm
-  -> Tied low-rank head: 512 -> 256 -> V
-     two-level softmax: 256 clusters x 128 words
+  -> Tied low-rank head: 512 -> 256 -> V (full softmax)
   -> Loss on positions t+2 (pair state i predicts tokens 2i+2 and 2i+3)
 ```
 
@@ -28,18 +28,18 @@ tokens [B, T]
 
 | Setting | Value |
 |---|---|
-| Parameters | 31,022,592 |
+| Parameters | 44,208,640 |
 | Vocabulary | 32,768 (byte-level BPE trained on the cleaned mix; digits split individually) |
 | d_model (core) | 1024 |
 | Attention heads | 16 (head dim 64) |
 | KV heads | 4 (grouped-query attention) |
 | Core MLP | ReLU^2, width 2560 (2.5d) |
-| Core layers | 2 distinct, cycled for 1-3 loops |
+| Core layers | 2 distinct, cycled for 1-16 loops |
 | Prelude / coda | lite: causal depthwise conv (k=8) + ReLU^2 MLP width 512 |
 | Embedding | 32,768 x 256, tied input/output, up/down projections to 512 |
-| Bigram table | 16,384 buckets x 256 |
+| Bigram table | 65,536 buckets x 256 |
 | Recurrence | stable: h = A*h + B*e + f(h); optional Nesterov momentum |
-| Output | two-level softmax: 256 clusters x 128 words |
+| Output | full softmax over 32,768 tokens (two-level head off) |
 | Context length | 1024 tokens (512 pair states) |
 | Objective | next-token prediction at offset t+2 |
 
@@ -47,16 +47,15 @@ tokens [B, T]
 
 | Part | Parameters | Share |
 |---|---|---|
-| Looped core (2 layers) | 15,732,736 | 50.7% |
-| Embedding table (32,768 x 256) | 8,388,608 | 27.0% |
-| Bigram table (16,384 x 256 + up) | 4,456,448 | 14.4% |
-| Bind / unbind projections + keys | 1,050,624 | 3.4% |
-| Prelude-lite | 529,920 | 1.7% |
-| Coda-lite | 529,920 | 1.7% |
-| Embed up + head down | 262,144 | 0.8% |
-| Two-level cluster centres (256 x 256) | 65,536 | 0.2% |
-| Recurrence + norms | 6,656 | 0.0% |
-| **Total** | **31,022,592** | |
+| Looped core (2 layers) | 15,732,736 | 35.6% |
+| Bigram table (65,536 x 256 + up) | 17,039,360 | 38.5% |
+| Embedding table (32,768 x 256) | 8,388,608 | 19.0% |
+| Bind / unbind projections + keys | 1,704,960 | 3.9% |
+| Prelude-lite | 529,920 | 1.2% |
+| Coda-lite | 529,920 | 1.2% |
+| Embed up + head down | 262,144 | 0.6% |
+| Recurrence + norms | 20,992 | 0.0% |
+| **Total** | **44,208,640** | |
 
 ## How it works
 
@@ -65,17 +64,19 @@ tokens [B, T]
   so its attention and MLP run on half the tokens.
 - **Causality:** pair state `i` holds tokens `2i` and `2i+1`, so it may only
   predict tokens `>= 2i+2`. The loss offset is 2.
-- **Unbinding:** the core output is projected down, multiplied by two unbind keys,
-  interleaved back to T positions, and added to the prelude skip connection.
+- **Unbinding:** the core output is normalised and projected down to `2 x 512`,
+  split into slot a (token `2i+2`) and slot b (token `2i+3`). Slot b also receives
+  the embedding of token `2i+2`, so it can condition on the token it follows.
+  The slots are interleaved back to T positions and added to the prelude skip.
 - **Stable recurrence:** `h = A*h + B*e + f(h)` with a learned per-channel decay
   `A = exp(-softplus(a))`, input gain `B`, and per-loop RMSNorm gains. An optional
   Nesterov momentum variant (`recurrence="nesterov"`) uses
   `state = out + beta*(state - prev_state)`.
-- **Random loop count:** 1-3 loops sampled per training step.
+- **Random loop count:** 1-16 loops sampled per training step.
 - **Truncated backprop:** only the last loop gets gradients (`bptt_loops=1`);
   earlier loops run under `no_grad`.
-- **Two-level softmax:** 256 cluster logits plus only the target cluster's 128
-  word logits, with word vectors tied to the embedding table.
+- **Full softmax:** the two-level head was tested and hurt full-vocab quality
+  (two-level 6.25 vs full-vocab 7.05 at the same step), so it is off.
 - **Bigram hash table:** a sparse lookup of token-pair hashes added to the bound
   state, zero matmul FLOPs.
 
@@ -91,8 +92,8 @@ tokens [B, T]
 | Gradient checkpointing | off |
 | `torch.compile` | optional (`--compile`, needs MSVC on Windows) |
 
-Measured on the Intel Arc 140V (batch 1, context 1024, 3 loops, bptt 1):
-about 0.09 s/step per micro-batch, ~11,000 tokens/s, 0.8 GB peak memory.
+Measured on the Intel Arc 140V (batch 1, context 1024, 16 loops, bptt 1):
+about 0.17 s/step per micro-batch, ~6,000 tokens/s, 0.8 GB peak memory.
 
 ## Data
 

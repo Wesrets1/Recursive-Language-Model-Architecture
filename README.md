@@ -3,7 +3,7 @@
 A small language model built around a **pair-bound looped core**: two tokens are
 bound into one pair state, a small stack of transformer layers is applied
 repeatedly to the pair states, and the result is unbound back to tokens. RLM-1 is
-31.0M parameters. See [ARCHITECTURE.md](./ARCHITECTURE.md) for the full design.
+44.2M parameters. See [ARCHITECTURE.md](./ARCHITECTURE.md) for the full design.
 
 ## Layout
 
@@ -46,8 +46,8 @@ loss is appended to `results/train_<run-name>.jsonl` every `--eval-every` steps.
 
 | Preset | Params | Structure | Context | Notes |
 |---|---|---|---|---|
-| `rlm-1` | 31.0M | pair-bound, 2 core layers x 1-3 loops, stable recurrence | 1024 | the first proper model |
-| `rlm-1-nesterov` | 31.0M | same, Nesterov momentum recurrence | 1024 | faster variant |
+| `rlm-1` | 44.2M | pair-bound, 2 core layers x 1-16 loops, stable recurrence | 1024 | the first proper model |
+| `rlm-1-nesterov` | 44.2M | same, Nesterov momentum recurrence | 1024 | faster variant |
 
 ## Data
 

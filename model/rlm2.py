@@ -498,6 +498,8 @@ def causality_test(model: RLM2Model, T: int = 32, tol: float = 1e-5) -> dict:
     base = model(ids).hidden_states
     report = {}
     for j in (4, 7, 10, 17, T - 1):
+        if j >= T:
+            continue
         ids2 = ids.clone()
         ids2[:, j] = (ids2[:, j] + 1) % model.vocab_size
         out = model(ids2).hidden_states

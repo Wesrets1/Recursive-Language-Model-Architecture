@@ -19,6 +19,7 @@ Fixes over the first run:
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import math
 import random
@@ -36,7 +37,7 @@ sys.path.append(".")
 from data.dataset import (  # noqa: E402
     TokenWindowDataset, build_token_stream, build_token_stream_jsonl, build_token_stream_wikitext,
 )
-from model.rlm import build_rlm, count_parameters  # noqa: E402
+from model.rlm import build_rlm, count_parameters, parameter_breakdown  # noqa: E402
 from shared import TokenizerWrapper, get_device, set_seed, xla_sync, xla_optimizer_step  # noqa: E402
 
 CORPORA = {
@@ -60,6 +61,17 @@ PRESETS = {
         two_level=False, block_size=1024, bptt_loops=1, recurrence="nesterov",
     ),
 }
+
+
+def _pick_amp_device(candidates):
+    """First device type that torch.amp.autocast actually supports (torch_xla 2.7+ renamed xla -> tpu)."""
+    for c in candidates:
+        try:
+            if torch.amp.autocast_mode.is_autocast_available(c):
+                return c
+        except Exception:
+            pass
+    return None
 
 
 def load_stream(path: str, tok, tag: str, max_docs=None) -> np.ndarray:
@@ -102,6 +114,8 @@ class MultiOpt:
         return [o.state_dict() for o in self.opts]
 
     def load_state_dict(self, states):
+        if len(states) != len(self.opts):
+            raise ValueError(f"expected {len(self.opts)} optimizer states, got {len(states)}")
         for o, s in zip(self.opts, states):
             o.load_state_dict(s)
 
@@ -158,10 +172,13 @@ def main() -> None:
     is_tpu = device.type in ("xla", "tpu")
     use_bf16 = device.type == "xpu" or is_tpu or (device.type == "cuda" and torch.cuda.is_bf16_supported())
     amp_dtype = torch.bfloat16 if use_bf16 else torch.float16
-    amp_device = "xla" if is_tpu else device.type
+    amp_device = _pick_amp_device(["xla", "tpu"]) if is_tpu else device.type
     use_scaler = device.type == "cuda" and not use_bf16
     scaler = torch.amp.GradScaler("cuda", enabled=use_scaler)
-    print(f"device {device}  amp {amp_dtype}  grad_scaler {use_scaler}", flush=True)
+    print(f"device {device}  amp {amp_dtype}  autocast {amp_device or 'off'}  grad_scaler {use_scaler}", flush=True)
+
+    def autocast():
+        return torch.autocast(amp_device, dtype=amp_dtype) if amp_device else contextlib.nullcontext()
     set_seed(a.seed)
     tok = TokenizerWrapper(a.tokenizer)
     tag = Path(a.tokenizer).parent.name
@@ -180,6 +197,8 @@ def main() -> None:
     block_size = arch.pop("block_size")
     model = build_rlm(tok.vocab_size, block_size=block_size, **arch).to(device)
     print(f"params {count_parameters(model):,}", flush=True)
+    print(f"breakdown {parameter_breakdown(model)}", flush=True)
+    print(f"tied embeddings: {model.lm_head.weight is model.embed_tokens.weight}", flush=True)
     if a.compile:
         for layer in getattr(model, "blocks", getattr(model, "core_layers", [])):
             layer.forward = torch.compile(layer.forward)
@@ -206,9 +225,15 @@ def main() -> None:
     start_step = 0
     state_path = out_dir / "train_state.pt"
     if a.resume == "auto" and not a.no_save and state_path.exists():
-        model.load_state_dict(torch.load(out_dir / "pytorch_model.bin", map_location=device))
+        model.load_state_dict(torch.load(out_dir / "pytorch_model.bin", map_location="cpu"))
         st = torch.load(state_path, map_location="cpu", weights_only=False)
-        opt.load_state_dict(st["optimizer"])
+        try:
+            opt.load_state_dict(st["optimizer"])
+        except Exception as e:
+            print(f"WARNING: optimizer state mismatch ({e}); rebuilding optimizer from scratch", flush=True)
+            opt = build_optimizer(model, a)
+            for g in opt.param_groups:
+                g["base_lr"] = g["lr"]
         start_step = st["step"]
         rng.setstate(st["loop_rng"])
         torch.set_rng_state(st["torch_rng"])
@@ -226,15 +251,27 @@ def main() -> None:
         torch.save(obj, tmp)
         tmp.replace(path)
 
+    def to_cpu(obj):
+        """Move tensors to CPU so checkpoints are portable (XLA tensors cannot be pickled directly)."""
+        if isinstance(obj, torch.Tensor):
+            return obj.detach().cpu()
+        if isinstance(obj, dict):
+            return {k: to_cpu(v) for k, v in obj.items()}
+        if isinstance(obj, list):
+            return [to_cpu(v) for v in obj]
+        if isinstance(obj, tuple):
+            return tuple(to_cpu(v) for v in obj)
+        return obj
+
     def save(done_steps: int):
         """Latest checkpoint (weights + optimizer + RNG + progress) plus numbered weight copies."""
         if a.no_save:
             return
         out_dir.mkdir(parents=True, exist_ok=True)
-        weights = model.state_dict()
+        weights = to_cpu(model.state_dict())
         atomic_save(weights, out_dir / "pytorch_model.bin")
         atomic_save(
-            dict(step=done_steps, optimizer=opt.state_dict(), loop_rng=rng.getstate(),
+            dict(step=done_steps, optimizer=to_cpu(opt.state_dict()), loop_rng=rng.getstate(),
                  torch_rng=torch.get_rng_state(), loss_tail=losses[-50:], loop_tail=loop_hist[-50:]),
             out_dir / "train_state.pt",
         )
@@ -256,7 +293,7 @@ def main() -> None:
         ds = TokenWindowDataset(val_stream, block_size, n_batches * a.batch_size, seed=999)
         vals, per_pass = [], []
         for b in DataLoader(ds, batch_size=a.batch_size, drop_last=True):
-            with torch.autocast(amp_device, dtype=amp_dtype):
+            with autocast():
                 out = model(input_ids=b["input_ids"].to(device), labels=b["labels"].to(device), logit_lens=logit_lens)
             vals.append(out.loss.item())
             if logit_lens:
@@ -308,7 +345,7 @@ def main() -> None:
             opt.zero_grad(set_to_none=True)
             micro_losses.clear(); micro_loops.clear()
             step_hist = torch.zeros(hist_len, dtype=torch.long, device=device)
-        with torch.autocast(amp_device, dtype=amp_dtype):
+        with autocast():
             out = model(input_ids=b["input_ids"].to(device), labels=b["labels"].to(device), num_loops=loops)
             loss = out.loss
         scaler.scale(loss / a.accum).backward()

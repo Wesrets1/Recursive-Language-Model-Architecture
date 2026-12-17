@@ -284,6 +284,16 @@ class RLMModel(nn.Module):
             if getattr(module, "bias", None) is not None:
                 nn.init.zeros_(module.bias)
 
+    def tie_weights(self):
+        self.lm_head.weight = self.embed_tokens.weight
+        return self
+
+    def _apply(self, fn, recurse=True):
+        # Some backends (XLA/TPU, meta) replace parameters instead of updating them in place,
+        # which silently breaks the lm_head <-> embed_tokens tie. Re-tie after every move.
+        super()._apply(fn, recurse)
+        return self.tie_weights()
+
     def _bigram(self, ids):
         """ids: [B, T] -> pair bigram embedding [B, T/2, d_model]."""
         x1, x2 = ids[:, 0::2].long(), ids[:, 1::2].long()

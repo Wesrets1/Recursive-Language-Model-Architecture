@@ -37,7 +37,7 @@ from data.dataset import (  # noqa: E402
     TokenWindowDataset, build_token_stream, build_token_stream_jsonl, build_token_stream_wikitext,
 )
 from model.rlm import build_rlm, count_parameters  # noqa: E402
-from shared import TokenizerWrapper, get_device, set_seed  # noqa: E402
+from shared import TokenizerWrapper, get_device, set_seed, xla_sync, xla_optimizer_step  # noqa: E402
 
 CORPORA = {
     "mix": (["data/fineweb_edu_train.jsonl", "data/wikitext_train_clean.txt", "data/math_train.jsonl"],
@@ -271,8 +271,7 @@ def main() -> None:
     if device.type == "xpu":
         sync = torch.xpu.synchronize
     elif is_tpu:
-        import torch_xla.core.xla_model as xm
-        sync = xm.mark_step
+        sync = xla_sync
     else:
         sync = lambda: None
     model.train()
@@ -325,8 +324,7 @@ def main() -> None:
             scaler.step(opt)
             scaler.update()
         elif is_tpu:
-            import torch_xla.core.xla_model as xm
-            xm.optimizer_step(opt)
+            xla_optimizer_step(opt)
         else:
             opt.step()
         losses.append(sum(micro_losses) / len(micro_losses))

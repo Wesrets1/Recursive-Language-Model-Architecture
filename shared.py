@@ -23,12 +23,48 @@ def _xla_available() -> bool:
 
 
 def _xla_device():
-    """Return the torch_xla device (type 'xla' on older torch_xla, 'tpu' on 2.7+)."""
+    """Return the torch_xla device.
+
+    torch_xla 2.7+ registers a PrivateUse1 backend named 'tpu' (torch.device('tpu'));
+    older versions expose torch_xla.core.xla_model.xla_device() (type 'xla')."""
+    try:
+        import torch_xla  # noqa: F401
+    except Exception:
+        return None
     try:
         import torch_xla.core.xla_model as xm
         return xm.xla_device()
     except Exception:
+        pass
+    try:
+        return torch.device("tpu")
+    except Exception:
         return None
+
+
+def xla_sync() -> None:
+    """Flush pending XLA operations (mark_step in older torch_xla, torch_xla.sync in 2.7+)."""
+    try:
+        import torch_xla.core.xla_model as xm
+        xm.mark_step()
+        return
+    except Exception:
+        pass
+    try:
+        import torch_xla
+        torch_xla.sync()
+    except Exception:
+        pass
+
+
+def xla_optimizer_step(opt) -> None:
+    try:
+        import torch_xla.core.xla_model as xm
+        xm.optimizer_step(opt)
+        return
+    except Exception:
+        pass
+    opt.step()
 
 
 def get_device(name: str = "auto") -> torch.device:
@@ -65,8 +101,11 @@ def set_seed(seed: int) -> None:
     if torch.cuda.is_available():
         torch.cuda.manual_seed_all(seed)
     if _xla_available():
-        import torch_xla.core.xla_model as xm
-        xm.set_rng_state(seed)
+        try:
+            import torch_xla.core.xla_model as xm
+            xm.set_rng_state(seed)
+        except Exception:
+            pass
 
 
 def load_hf_tokenizer(path: str) -> "Tokenizer":
